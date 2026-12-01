@@ -23,8 +23,9 @@ https://github.com/radiantearth/stac-geoparquet-spec:
   left out: its values are already in the STAC fields above (and the download
   link is ``Products(<cdse:id>)/$value``); the per-day artifacts keep it.
 
-Checked value by value against CDSE STAC items of the same products (see
-tests/test_stac.py). Rows CDSE's OData didn't return (``cdse:odata_found =
+Checked value by value against CDSE STAC items of the same products when the
+mapping was written; tests/test_pipeline.py (``test_build_stac_table``) keeps
+the main fields in check. Rows CDSE's OData didn't return (``cdse:odata_found =
 false``) are kept, with only what the catalogue CSV has.
 
 The result is GeoParquet 2.0: ``geometry`` in Parquet's native ``GEOMETRY``

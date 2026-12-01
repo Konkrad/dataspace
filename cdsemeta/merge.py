@@ -8,7 +8,6 @@ that were regenerated are not counted twice.
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import os
 import re
@@ -83,33 +82,20 @@ def pull_all(registry: Registry, tags: list[str], cache: Path, workers: int = 8)
         return list(pool.map(one, tags))
 
 
-def combined_geo(files: list[Path]) -> dict:
-    types: set[str] = set()
-    bbox = [float("inf"), float("inf"), float("-inf"), float("-inf")]
-    geo: dict | None = None
+def readable(files: list[Path]) -> list[Path]:
+    """The artifacts whose Parquet footer can be read; corrupt ones are deleted
+    (re-downloaded next run) and left out."""
+    ok = []
     for f in files:
         try:
-            meta = pq.read_schema(f).metadata or {}
+            pq.read_schema(f)
         except Exception as e:
             log.warning("skipping corrupt artifact %s: %s", f.name, e)
             f.unlink(missing_ok=True)
             continue
-        g = json.loads(meta[b"geo"])
-        col = g["columns"]["geometry"]
-        types.update(col.get("geometry_types", []))
-        if "bbox" in col:
-            b = col["bbox"]
-            bbox = [min(bbox[0], b[0]), min(bbox[1], b[1]), max(bbox[2], b[2]), max(bbox[3], b[3])]
-        geo = geo or g
-    assert geo is not None, "no readable artifacts found"
-    col = geo["columns"]["geometry"]
-    col["geometry_types"] = sorted(types)
-    if bbox[0] != float("inf"):
-        col["bbox"] = bbox
-    else:
-        col.pop("bbox", None)
-    geo["creator"] = {"library": "cdsemeta", "version": __version__}
-    return geo
+        ok.append(f)
+    assert ok, "no readable artifacts found"
+    return ok
 
 
 def merge(files: list[Path], out: Path, tmp_dir: Path, memory_limit: str | None = None,
@@ -137,19 +123,16 @@ def merge(files: list[Path], out: Path, tmp_dir: Path, memory_limit: str | None 
     re-scans the files, but reuses the exact single-output-stream shape
     that's already proven to fit in a few GB of RAM at full archive scale.
     """
-    geo = combined_geo(files)  # approximate for a single collection: the bbox/
-    # geometry_types come from every file's full metadata, not just this
-    # collection's rows. In practice this mission only ever has Polygon
-    # geometries, and collections share roughly the same global coverage, so
-    # this doesn't produce a meaningfully wrong bbox -- just a possibly
-    # slightly looser one than recomputing from the filtered rows would.
+    files = readable(files)
+    # No `geo` metadata of our own: DuckDB reads the artifacts' WKB as
+    # GEOMETRY and writes `geo` itself, with geometry_types and bbox computed
+    # from the rows actually written (passing ours too gave two `geo` keys).
     con = duckdb.connect()
     con.execute(f"SET temp_directory = '{tmp_dir}'")
     con.execute("SET preserve_insertion_order = true")
     if memory_limit:
         con.execute(f"SET memory_limit = '{memory_limit}'")
     file_list = ", ".join("'" + str(f).replace("'", "''") + "'" for f in files)
-    kv = json.dumps(geo).replace("'", "''")
     conds = [f"({COLLECTION_CASE}) = '{collection}'"] if collection else []
     if exclude:
         pattern = "|".join(f"(?:{e})" for e in exclude).replace("'", "''")
@@ -160,7 +143,7 @@ def merge(files: list[Path], out: Path, tmp_dir: Path, memory_limit: str | None 
         COPY (
             SELECT * FROM read_parquet([{file_list}], union_by_name = true)
             {where}
-        ) TO '{part}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 100000, KV_METADATA {{geo: '{kv}'}})
+        ) TO '{part}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 100000)
     """)
     part.replace(out)
     return pq.ParquetFile(out).metadata.num_rows

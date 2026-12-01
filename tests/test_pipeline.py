@@ -154,13 +154,17 @@ def test_build_stac_table(tmp_path):
     merged = tmp_path / "all.parquet"
     merge([a], merged, tmp_path)
     src = pq.read_table(merged)
+    import duckdb
+    merged_geo = duckdb.execute(
+        f"SELECT decode(value) FROM parquet_kv_metadata('{merged}') WHERE decode(key) = 'geo'").fetchall()
+    assert len(merged_geo) == 1  # DuckDB's own; merge passes none
+    assert json.loads(merged_geo[0][0])["columns"]["geometry"]["geometry_types"] == ["Polygon"]
 
     out = tmp_path / "stac.parquet"
     assert convert(merged, out, "sentinel-1-grd") == src.num_rows  # nothing dropped
     meta = pq.ParquetFile(out).metadata.metadata
     assert json.loads(meta[b"stac-geoparquet"])["version"] == "1.1.0"
     # GeoParquet 2.0: one `geo` key, written by DuckDB, and geometry in Parquet's native type.
-    import duckdb
     kv = duckdb.execute(f"SELECT decode(key), decode(value) FROM parquet_kv_metadata('{out}')").fetchall()
     geo = [json.loads(v) for k, v in kv if k == "geo"]
     assert len(geo) == 1 and geo[0]["version"] == "2.0.0" and geo[0]["primary_column"] == "geometry"
