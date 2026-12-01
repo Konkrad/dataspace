@@ -19,7 +19,7 @@ from pathlib import Path
 import duckdb
 import pyarrow.parquet as pq
 
-from . import __version__, cfcache, r2, stac
+from . import __version__, cfcache, geoparquet, r2, stac
 from .config import Config
 from .naming import find_day_file, latest_per_day, parse_tag, relpath_for_tag
 from .registry import Registry
@@ -127,6 +127,7 @@ def merge(files: list[Path], out: Path, tmp_dir: Path, memory_limit: str | None 
     # No `geo` metadata of our own: DuckDB reads the artifacts' WKB as
     # GEOMETRY and writes `geo` itself, with geometry_types and bbox computed
     # from the rows actually written (passing ours too gave two `geo` keys).
+    # Except when every geometry is NULL: then DuckDB writes none (kv_if_all_null).
     con = duckdb.connect()
     con.execute(f"SET temp_directory = '{tmp_dir}'")
     con.execute("SET preserve_insertion_order = true")
@@ -139,11 +140,11 @@ def merge(files: list[Path], out: Path, tmp_dir: Path, memory_limit: str | None 
         conds.append(f"NOT regexp_matches(coalesce(name, ''), '{pattern}')")
     where = "WHERE " + " AND ".join(conds) if conds else ""
     part = out.with_suffix(out.suffix + ".part")
+    select = f"SELECT * FROM read_parquet([{file_list}], union_by_name = true) {where}"
+    kv = geoparquet.kv_if_all_null(con, select, "1.0.0")  # DuckDB's default for GEOMETRY is 1.0.0
+    kv_sql = ", KV_METADATA {geo: '" + kv["geo"].replace("'", "''") + "'}" if kv else ""
     con.execute(f"""
-        COPY (
-            SELECT * FROM read_parquet([{file_list}], union_by_name = true)
-            {where}
-        ) TO '{part}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 100000)
+        COPY ({select}) TO '{part}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 100000{kv_sql})
     """)
     part.replace(out)
     return pq.ParquetFile(out).metadata.num_rows

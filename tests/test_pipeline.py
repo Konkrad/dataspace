@@ -193,6 +193,27 @@ def test_build_stac_table(tmp_path):
     assert (~gdf["cdse:odata_found"]).any()
 
 
+def test_stac_without_any_footprint(tmp_path):
+    """Auxiliary products have no footprint. DuckDB writes no `geo` key when
+    every geometry is NULL, so merge and STAC add their own (exactly one)."""
+    import duckdb
+    from cdsemeta.merge import merge
+    from cdsemeta.stac import convert
+
+    df = csvfile.read_csv(CSV)
+    table, geoms, _ = build_table(df, products())
+    a = geoparquet.write(table, [None] * len(geoms), tmp_path / "a.parquet")
+    merged = tmp_path / "all.parquet"
+    merge([a], merged, tmp_path)
+    out = tmp_path / "stac.parquet"
+    assert convert(merged, out, "sentinel-1-grd") == table.num_rows
+    for f, version in ((merged, "1.0.0"), (out, "2.0.0")):
+        kv = duckdb.execute(f"SELECT decode(value) FROM parquet_kv_metadata('{f}') WHERE decode(key) = 'geo'").fetchall()
+        assert len(kv) == 1 and json.loads(kv[0][0])["version"] == version
+        assert duckdb.execute(f"DESCRIBE SELECT geometry FROM read_parquet('{f}')").fetchone()[1].startswith("GEOMETRY")
+    assert gpd.read_parquet(out).geometry.isna().all()
+
+
 def test_stac_collection_ids():
     """CDSE's collection id from product type and timeliness, else our bucket."""
     import duckdb

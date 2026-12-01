@@ -72,3 +72,19 @@ def check(path: Path, expected_rows: int) -> None:
     if b"geo" not in meta:
         raise ValueError(f"{path.name}: missing GeoParquet metadata")
     json.loads(meta[b"geo"])
+
+
+def kv_if_all_null(con, select: str, version: str) -> dict[str, str]:
+    """The ``geo`` key to pass in DuckDB's ``KV_METADATA`` when writing ``select``.
+
+    DuckDB (1.5) writes ``geo`` itself for a GEOMETRY column -- passing ours as
+    well gives the file two ``geo`` keys -- but writes none when every geometry
+    is NULL (auxiliary products have no footprint). Only then is ours needed:
+    without it the column reads back as BLOB and the file isn't GeoParquet.
+    ``version`` is the GeoParquet version DuckDB would have written.
+    """
+    if con.execute(f"SELECT 1 FROM ({select}) WHERE geometry IS NOT NULL LIMIT 1").fetchone():
+        return {}
+    geo = {"version": version, "primary_column": "geometry",
+           "columns": {"geometry": {"encoding": "WKB", "geometry_types": []}}}
+    return {"geo": json.dumps(geo)}

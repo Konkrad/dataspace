@@ -47,7 +47,7 @@ from pathlib import Path
 import duckdb
 import pyarrow.parquet as pq
 
-from . import r2
+from . import geoparquet, r2
 
 log = logging.getLogger("cdsemeta.stac")
 
@@ -305,7 +305,8 @@ def convert(src: str | Path, out: Path, bucket_id: str, *, memory_limit: str | N
     if not types.get("geometry", "").startswith("GEOMETRY"):  # DuckDB reads it as GEOMETRY only with `geo` metadata
         raise ValueError(f"{src}: no GeoParquet metadata")
     select, _ = select_sql(set(types), mission, bucket_id)
-    kv = {"stac-geoparquet": json.dumps({"version": STAC_GEOPARQUET_VERSION})}
+    kv = {"stac-geoparquet": json.dumps({"version": STAC_GEOPARQUET_VERSION}),
+          **geoparquet.kv_if_all_null(con, f"SELECT geometry FROM read_parquet({src_sql})", "2.0.0")}
     kv_sql = "{" + ", ".join(f"{_q(k)}: {_q(v)}" for k, v in kv.items()) + "}"
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_suffix(out.suffix + ".part")
