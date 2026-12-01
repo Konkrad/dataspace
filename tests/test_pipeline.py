@@ -193,6 +193,56 @@ def test_build_stac_table(tmp_path):
     assert (~gdf["cdse:odata_found"]).any()
 
 
+def test_hilbert_macro_matches_reference():
+    import random
+
+    import duckdb
+    from cdsemeta.stac import HILBERT_MACROS
+
+    n = 1 << 16
+
+    def xy2d(x, y):  # Wikipedia's reference
+        d, s = 0, n // 2
+        while s > 0:
+            rx, ry = int(bool(x & s)), int(bool(y & s))
+            d += s * s * ((3 * rx) ^ ry)
+            if ry == 0:
+                if rx == 1:
+                    x, y = n - 1 - x, n - 1 - y
+                x, y = y, x
+            s //= 2
+        return d
+
+    rnd = random.Random(1)
+    pts = [[rnd.randrange(n), rnd.randrange(n)] for _ in range(500)] + [[0, 0], [n - 1, n - 1], [0, n - 1], [n - 1, 0]]
+    con = duckdb.connect()
+    con.execute(HILBERT_MACROS)
+    got = con.execute("SELECT list_transform(?, lambda p: hilbert16(p[1], p[2]))", [pts]).fetchone()[0]
+    assert got == [xy2d(x, y) for x, y in pts]
+    assert con.execute("SELECT hilbert16(NULL, 5)").fetchone()[0] is None
+
+
+def test_stac_row_order(tmp_path):
+    """Rows by week, then along the Hilbert curve, in row groups of ROW_GROUP_SIZE."""
+    import duckdb
+    from cdsemeta.merge import merge
+    from cdsemeta.stac import HILBERT_MACROS, ORDER_BY, ROW_GROUP_SIZE, convert
+
+    df = csvfile.read_csv(CSV)
+    table, geoms, _ = build_table(df, products())
+    merged = tmp_path / "all.parquet"
+    merge([geoparquet.write(table, geoms, tmp_path / "a.parquet")], merged, tmp_path)
+    out = tmp_path / "stac.parquet"
+    convert(merged, out, "sentinel-1-grd")
+    con = duckdb.connect()
+    con.execute(HILBERT_MACROS)
+    ids = [r[0] for r in con.execute(f"SELECT id FROM read_parquet('{out}')").fetchall()]
+    expected = [r[0] for r in con.execute(f"SELECT id FROM read_parquet('{out}') ORDER BY {ORDER_BY}").fetchall()]
+    assert ids == expected
+    rg = con.execute(f"SELECT max(row_group_num_rows) FROM parquet_metadata('{out}')").fetchone()[0]
+    assert rg <= ROW_GROUP_SIZE
+
+
 def test_stac_without_any_footprint(tmp_path):
     """Auxiliary products have no footprint. DuckDB writes no `geo` key when
     every geometry is NULL, so merge and STAC add their own (exactly one)."""
