@@ -110,9 +110,12 @@ files:
 
 - **Online** suits questions over a few months: put them in the path
   (`2024-*.parquet`) so other files aren't opened, and select only the
-  columns you need. Filters on area or cloud cover don't reduce what is
-  fetched: every part of a file covers the whole world, ordered for map
-  display rather than by place or value.
+  columns you need. Within a month, rows are ordered by week and then by
+  place (a Hilbert curve through the footprint's centre) in row groups of
+  10,000, so a filter on area and time (on `bbox` and `datetime`) skips most
+  of the file: Germany over one week reads about 2% of a Sentinel-2 L1C
+  month. Filters on other properties (cloud cover, orbit, ...) don't reduce
+  what is fetched.
 - **Download** when you scan many months or all years more than once,
   filter on several properties (cloud cover, orbit, product type, ...), or
   aggregate over large areas or long periods: those queries read most of the

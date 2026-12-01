@@ -53,6 +53,38 @@ log = logging.getLogger("cdsemeta.stac")
 
 STAC_VERSION = "1.1.0"
 STAC_GEOPARQUET_VERSION = "1.1.0"
+# GeoParquet's distribution guide: zstd at level 15 or higher. Decompression
+# costs the same at any level, so readers pay nothing; above ~17 the files
+# barely shrink while writing gets much slower.
+ZSTD_LEVEL = 15
+
+# Row order and row group size, so that readers skip row groups by their
+# statistics (datetime, bbox, the geometry's native bounding box) when a query
+# filters on both time and area, as the STAC Browser's searches do: by
+# calendar week, then along a Hilbert curve through the bbox centre, then by
+# datetime. Measured on sentinel-2-l1c 2026-05 (485k rows): Germany over 7
+# days reads 12% of the file instead of 41% (by time, 100k row groups), and no
+# query of area, time or both reads more than about a third. Rows without a
+# bbox (auxiliary products) get no Hilbert key, so those files are simply in
+# time order. 10k-row groups make the skipping fine-grained enough to matter;
+# the footer grows to a few hundred KB.
+ROW_GROUP_SIZE = 10_000
+HILBERT_MACROS = """
+CREATE OR REPLACE TEMP MACRO hilbert_bit(v, s) AS CASE WHEN (v & s) <> 0 THEN 1 ELSE 0 END;
+-- Distance along a Hilbert curve over a 65536 x 65536 grid (Wikipedia's xy2d).
+CREATE OR REPLACE TEMP MACRO hilbert16(px, py) AS CASE WHEN px IS NOT NULL AND py IS NOT NULL THEN list_reduce(
+    list_prepend({'x': px::BIGINT, 'y': py::BIGINT, 'h': 0::BIGINT},
+                 list_transform(range(15, -1, -1), lambda i: {'x': 1::BIGINT << i, 'y': 0::BIGINT, 'h': 0::BIGINT})),
+    lambda a, e: {
+        'x': CASE WHEN hilbert_bit(a.y, e.x) = 1 THEN a.x WHEN hilbert_bit(a.x, e.x) = 1 THEN 65535 - a.y ELSE a.y END,
+        'y': CASE WHEN hilbert_bit(a.y, e.x) = 1 THEN a.y WHEN hilbert_bit(a.x, e.x) = 1 THEN 65535 - a.x ELSE a.x END,
+        'h': a.h + e.x * e.x * xor(3 * hilbert_bit(a.x, e.x), hilbert_bit(a.y, e.x))}
+).h END;
+"""
+ORDER_BY = """date_trunc('week', datetime),
+    hilbert16(round(((bbox.xmin + bbox.xmax) / 2 + 180) / 360 * 65535),
+              round(((bbox.ymin + bbox.ymax) / 2 + 90) / 180 * 65535)) NULLS LAST,
+    datetime, id"""
 
 EXTENSIONS = {
     "sat": "https://stac-extensions.github.io/sat/v1.1.0/schema.json",
@@ -310,9 +342,11 @@ def convert(src: str | Path, out: Path, bucket_id: str, *, memory_limit: str | N
     kv_sql = "{" + ", ".join(f"{_q(k)}: {_q(v)}" for k, v in kv.items()) + "}"
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_suffix(out.suffix + ".part")
+    con.execute(HILBERT_MACROS)
     con.execute(f"""
-        COPY (SELECT {select} FROM read_parquet({src_sql}))
-        TO {_q(str(part))} (FORMAT parquet, GEOPARQUET_VERSION 'V2', COMPRESSION zstd, ROW_GROUP_SIZE 100000,
+        COPY (SELECT * FROM (SELECT {select} FROM read_parquet({src_sql})) ORDER BY {ORDER_BY})
+        TO {_q(str(part))} (FORMAT parquet, GEOPARQUET_VERSION 'V2', COMPRESSION zstd,
+                            COMPRESSION_LEVEL {ZSTD_LEVEL}, ROW_GROUP_SIZE {ROW_GROUP_SIZE},
                             KV_METADATA {kv_sql})
     """)
     con.close()

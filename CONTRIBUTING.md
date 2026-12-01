@@ -68,7 +68,11 @@ expect it to take proportionally longer.
 
 The columns are described in [README.md](README.md#columns). Rows are sorted
 by `content_start` in the per-day files and, as they are concatenated in day
-order, in the monthly files too (see [Monthly files](#monthly-files)).
+order, in the merged files too. The published STAC files are re-sorted by
+calendar week, then along a Hilbert curve through the bbox centre, then by
+`datetime`, in row groups of 10,000 rows, so readers skip most row groups on
+a filter on area and time (`stac.ORDER_BY`; rows without a bbox, as in the
+auxiliary collections, end up in time order).
 
 **Products not found in OData.** About 1–4% of the CSV rows were not returned
 by OData, whether you look them up by Id or by Name. They are kept as rows
@@ -184,7 +188,8 @@ for Sentinel-1, `l1c`, `l2a` for Sentinel-2, `olci`, `slstr`, `sral`,
    mission's `EXCLUDE`. There is no explicit sort: the files arrive in
    (day, platform) order and each is already sorted by `content_start`.
 3. Maps the result to STAC GeoParquet (see [STAC GeoParquet](#stac-geoparquet)),
-   written as GeoParquet 2.0.
+   written as GeoParquet 2.0 with zstd level 15, sorted by week and Hilbert
+   curve in 10,000-row groups (see [Output columns](#output-columns)).
 4. With `--push`, pushes the file to the registry as `<collection>-<YYYY>-<MM>`;
    with `--upload-r2`, uploads it to Cloudflare R2 (`R2_ACCOUNT_ID`,
    `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`) under the same
